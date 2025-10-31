@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Crescent Solitaire (Phaser 3)</title>
+  <style>
+    html, body { height: 100%; margin: 0; background: #0c1420; }
+    #game { width: 100%; height: 100%; }
+    .hint { position: fixed; left: 12px; bottom: 12px; color: #cbd5e1; font: 14px/1.4 system-ui, Segoe UI, Roboto, Arial; opacity: .9; }
+    .hint kbd{background:#0b253f;border:1px solid #1e3a5f;border-bottom-width:3px;padding:2px 6px;border-radius:6px;color:#e2e8f0}
+    .panel { position: fixed; right: 12px; bottom: 12px; display:flex; gap:8px; }
+    .panel button { background:#0b253f; color:#e2e8f0; border:1px solid #1e3a5f; border-bottom-width:3px; padding:8px 12px; border-radius:10px; cursor:pointer }
+    .panel button:hover{filter:brightness(1.1)}
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.0/dist/phaser.js"></script>
+</head>
+<body>
+  <div id="game"></div>
+
+  <div class="panel">
+    <button id="resetBtn">reset cards</button>
+  </div>
+  <script>
+  // --- Utility: Cards (no image assets, rendered as vector graphics) ---
+  const SUITS = ["♠","♥","♦","♣"]; // spade, heart, diamond, club
+  const SUIT_NAME = {"♠":"spades","♥":"hearts","♦":"diamonds","♣":"clubs"};
+  const RANKS = ["A","2","3","4","5","6","7","8","9","10","J","Q","K"]; // 1..13
+
+  function buildDeck(){
+    const deck=[];
+    for(const s of SUITS){
+      for(let i=0;i<RANKS.length;i++){
+        deck.push({suit:s, rank:i+1, label:RANKS[i]});
+      }
+    }
+    return deck;
+  }
+
+  function shuffle(a){
+    for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a;
+  }
+
+  // --- Phaser Game ---
+  const config = {
+    type: Phaser.AUTO,
+    parent: 'game',
+    backgroundColor: '#0c1420',
+    scale: { mode: Phaser.Scale.RESIZE, autoCenter: Phaser.Scale.CENTER_BOTH },
+    scene: { preload, create, update }
+  };
+
+  const game = new Phaser.Game(config);
+
+  let gameState = null; // will store piles, foundations, card sprites
+
+  function preload(){ /* no assets */ }
+
+  function create(){
+    this.input.setTopOnly(true);
+    startNewGame.call(this);
+    document.getElementById('resetBtn').onclick = ()=> startNewGame.call(this);
+  }
+
+  function update(){ }
+
+  function startNewGame(){
+    const scene = this;
+    scene.cameras.main.setBackgroundColor('#0c1420');
+    scene.children.removeAll();
+
+    const deck = shuffle(buildDeck());
+
+    // Pull out 4 aces and 4 kings for foundations
+    const aces = []; const kings = [];
+    for(let i=deck.length-1;i>=0;i--){
+      if(aces.length<4 && deck[i].rank===1){ aces.push(deck.splice(i,1)[0]); }
+    }
+    for(let i=deck.length-1;i>=0;i--){
+      if(kings.length<4 && deck[i].rank===13){ kings.push(deck.splice(i,1)[0]); }
+    }
+
+    // Layout metrics
+    const { width:W, height:H } = scene.scale.gameSize;
+    const cardW = Math.min(90, Math.max(60, Math.floor(W/12)));
+    const cardH = Math.floor(cardW*1.4);
+
+    // Foundation positions (bottom center row)
+    const gap = Math.min(18, Math.max(10, Math.floor(W/120)));
+    const totalFW = 8*cardW + 7*gap;
+    const leftX = (W-totalFW)/2 + cardW/2;
+    const baseY = H - cardH/2 - 28;
+
+    // Create foundations: 4 Aces (build up), 4 Kings (build down)
+    const foundations = [];
+    for(let i=0;i<4;i++){
+      foundations.push({ type:'ace', suit: aces[i].suit, topRank: 1, bottomRank:13, cards:[aces[i]] });
+    }
+    for(let i=0;i<4;i++){
+      foundations.push({ type:'king', suit: kings[i].suit, topRank:13, bottomRank:1, cards:[kings[i]] });
+    }
+
+    // Draw foundation placeholders and initial cards
+// Foundational layout: 2 groups of 4 with space between
+const groupGap = Math.max(60, Math.floor(W * 0.09)); // ✅ великий проміжок між групами
+const innerGap = Math.max(12, Math.floor(W * 0.015));
+const groupWidth = cardW * 4 + innerGap * 3;
+
+const leftGroupX = (W - (groupWidth * 2 + groupGap)) / 2 + cardW/2;
+const rightGroupX = leftGroupX + groupWidth + groupGap;
+
+foundations.forEach((f, idx)=>{
+  const isLeft = idx < 4;
+  const localIndex = isLeft ? idx : idx - 4;
+
+  const x = (isLeft ? leftGroupX : rightGroupX) + localIndex * (cardW + innerGap);
+  const y = baseY;
+
+  f.container = makeCardSprite(scene, f.cards[0], x, y, cardW, cardH, {draggable:false});
+  f.container.setData('pileType','foundation');
+  f.container.setData('foundationIndex', idx);
+  f.container.setDepth(1000+idx);
+
+  // rule indicator (up/down)
+  const ruleTxt = f.type === 'ace' ? '↑' : '↓';
+  scene.add.text(x, y - cardH/2 - 14, ruleTxt, {
+    fontFamily:'system-ui,Segoe UI,Arial',
+    fontSize:'14px',
+    color:'#9ca3af'
+  }).setOrigin(0.5);
+});
+
+
+    // Create crescent tableau: 16 piles in an arc around top
+    const piles = [];
+    const pilesCount = 16;
+    const radius = Math.min(W, H) * 0.42;
+    const centerX = W/2, centerY = H*0.56; // center below arc to bend nicely
+    const startAngle = -160; // degrees
+    const endAngle = -20;
+    for(let i=0;i<pilesCount;i++){
+      const t = i/(pilesCount-1);
+      const ang = Phaser.Math.DegToRad(Phaser.Math.Linear(startAngle, endAngle, t));
+      const x = centerX + Math.cos(ang)*radius;
+      const y = centerY + Math.sin(ang)*radius;
+      piles.push({ x, y, cards:[] });
+    }
+
+    // Deal remaining cards roughly evenly (6 each; last piles may have 5/7 depending on deck division)
+    let p=0;
+    while(deck.length){ piles[p%pilesCount].cards.push(deck.pop()); p++; }
+
+    // Draw the top cards (only top is visible & draggable)
+    piles.forEach((pile, idx)=>{
+      // draw placeholder stack (slight fan)
+      const offset = 4;
+      for(let i=0;i<Math.max(0,pile.cards.length-1);i++){
+        const ph = makeCardBack(scene, pile.x + i*offset*0.3, pile.y + i*offset*0.6, cardW, cardH, 0.55);
+        ph.setDepth(idx*10+i);
+      }
+      const top = pile.cards[pile.cards.length-1];
+      pile.topSprite = makeCardSprite(scene, top, pile.x + (pile.cards.length-1)*offset*0.3, pile.y + (pile.cards.length-1)*offset*0.6, cardW, cardH, {draggable:true});
+      pile.topSprite.setData('pileType','tableau');
+      pile.topSprite.setData('tableauIndex', idx);
+      pile.topSprite.setDepth(500+idx);
+    });
+
+    // drag & drop rules
+    scene.input.on('dragstart', (pointer, obj)=>{ obj.setScale(1.03); obj.setDepth(5000); });
+    scene.input.on('drag', (pointer, obj, dragX, dragY)=>{ obj.x = dragX; obj.y = dragY; });
+    scene.input.on('dragend', (pointer, obj)=>{
+      obj.setScale(1.0);
+      const type = obj.getData('pileType');
+      const card = obj.getData('card');
+
+      // Check drop to foundations first
+      let placed = false;
+      for(let i=0;i<foundations.length;i++){
+        const f = foundations[i];
+        const tx = f.container.x, ty = f.container.y;
+        if(Phaser.Math.Distance.Between(obj.x,obj.y,tx,ty) < Math.max(cardW,cardH)*0.55){
+          if(card.suit===f.suit){
+            const topCard = f.cards[f.cards.length-1];
+            const expect = (f.type==='ace') ? (topCard.rank+1) : (topCard.rank-1);
+            if(card.rank===expect){
+              // legal move
+              f.cards.push(card);
+              obj.x = tx; obj.y = ty; placed=true;
+              // redraw foundation face
+              f.container.destroy();
+              f.container = makeCardSprite(scene, card, tx, ty, cardW, cardH, {draggable:true});
+              f.container.setData('pileType','foundation');
+              f.container.setData('foundationIndex', i);
+              f.container.setDepth(1000+i);
+              // remove from its source pile if any
+              if(type==='tableau'){
+                const ti = obj.getData('tableauIndex');
+                const pile = piles[ti];
+                pile.cards.pop();
+                obj.destroy();
+                // reveal new top if exists
+                if(pile.cards.length){
+                  const newTop = pile.cards[pile.cards.length-1];
+                  pile.topSprite.destroy();
+                  pile.topSprite = makeCardSprite(scene, newTop, pile.x + (pile.cards.length-1)*1, pile.y + (pile.cards.length-1)*2, cardW, cardH, {draggable:true});
+                  pile.topSprite.setData('pileType','tableau');
+                  pile.topSprite.setData('tableauIndex', ti);
+                  pile.topSprite.setDepth(500+ti);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if(placed){ return; }
+
+      // Otherwise try place onto another tableau pile: same suit, rank +/-1
+      let best = -1; let bestDist = 99999;
+      for(let i=0;i<piles.length;i++){
+        const t = piles[i];
+        const tx = t.topSprite.x, ty = t.topSprite.y;
+        const d = Phaser.Math.Distance.Between(obj.x,obj.y,tx,ty);
+        if(d < bestDist && d < Math.max(cardW,cardH)*0.55) { best=i; bestDist=d; }
+      }
+      if(best>=0){
+        const target = piles[best];
+        const targetCard = target.cards[target.cards.length-1];
+        if(card.suit===targetCard.suit && (card.rank===targetCard.rank+1 || card.rank===targetCard.rank-1)){
+          // move allowed
+          target.cards.push(card);
+          obj.x = target.topSprite.x; obj.y = target.topSprite.y; placed=true;
+          // replace target top sprite (now moved card becomes new top)
+          target.topSprite.destroy();
+          target.topSprite = makeCardSprite(scene, card, target.x + (target.cards.length-1)*1, target.y + (target.cards.length-1)*2, cardW, cardH, {draggable:true});
+          target.topSprite.setData('pileType','tableau');
+          target.topSprite.setData('tableauIndex', best);
+          target.topSprite.setDepth(500+best);
+          // remove from source
+          if(type==='tableau'){
+            const ti = obj.getData('tableauIndex');
+            const src = piles[ti];
+            src.cards.pop();
+            obj.destroy();
+            if(src.cards.length){
+              src.topSprite.destroy();
+              const newTop = src.cards[src.cards.length-1];
+              src.topSprite = makeCardSprite(scene, newTop, src.x + (src.cards.length-1)*1, src.y + (src.cards.length-1)*2, cardW, cardH, {draggable:true});
+              src.topSprite.setData('pileType','tableau');
+              src.topSprite.setData('tableauIndex', ti);
+              src.topSprite.setDepth(500+ti);
+            }
+          }else if(type==='foundation'){
+            // disallow pulling from foundation in minimal mechanics
+            // snap back
+            placed=false;
+          }
+        }
+      }
+
+      if(!placed){ // snap back to original
+        if(type==='tableau'){
+          const ti = obj.getData('tableauIndex');
+          const pile = piles[ti];
+          obj.x = pile.topSprite.x; obj.y = pile.topSprite.y;
+        }else if(type==='foundation'){
+          const fi = obj.getData('foundationIndex');
+          const f = foundations[fi];
+          obj.x = f.container.x; obj.y = f.container.y;
+        }
+      }
+    });
+
+    // Save state ref (optional for debug)
+    gameState = { scene, piles, foundations, cardW, cardH };
+
+    // Title
+    const title = scene.add.text(W/2, 28, 'Crescent Solitaire', {fontFamily:'system-ui,Segoe UI,Arial', fontSize: '18px', color:'#e2e8f0'}).setOrigin(0.5,0);
+  }
+
+  // --- Card rendering helpers (vector) ---
+  function makeCardSprite(scene, card, x, y, w, h, opts={}){
+    const g = scene.add.graphics();
+    const radius = 10;
+    g.fillStyle(0x0f172a, 1);
+    g.lineStyle(2, 0x1e293b, 1);
+    roundedRect(g, -w/2, -h/2, w, h, radius, true);
+
+    // inner face
+    g.fillStyle(0xf8fafc, 1);
+    roundedRect(g, -w/2+2, -h/2+2, w-4, h-4, radius-2, true);
+
+    // text/labels
+    const color = (card.suit==='♥' || card.suit==='♦') ? '#e11d48' : '#0f172a';
+    const label = scene.add.text( -w/2 + 8, -h/2 + 6, card.label, {fontFamily:'ui-monospace,Consolas,Menlo,monospace', fontSize: Math.floor(w/6)+"px", color});
+    const suitTL = scene.add.text( -w/2 + 10, -h/2 + 24 + Math.floor(w/10), card.suit, {fontFamily:'Georgia,serif', fontSize: Math.floor(w/6)+"px", color});
+
+    const suitBig = scene.add.text(0, 0, card.suit, {fontFamily:'Georgia,serif', fontSize: Math.floor(w*0.55)+"px", color}).setOrigin(0.5);
+
+    const container = scene.add.container(x, y, [g, label, suitTL, suitBig]);
+    container.setSize(w, h);
+    scene.physics?.world?.enable?.(container); // not required
+
+    if(opts.draggable){
+      container.setInteractive(new Phaser.Geom.Rectangle(-w/2,-h/2,w,h), Phaser.Geom.Rectangle.Contains);
+      scene.input.setDraggable(container, true);
+    }
+    container.setData('card', card);
+    return container;
+  }
+
+  function makeCardBack(scene, x, y, w, h, alpha=1){
+    const g = scene.add.graphics();
+    const radius = 10;
+    g.fillStyle(0x0f172a, alpha);
+    g.lineStyle(2, 0x1e293b, alpha);
+    roundedRect(g, -w/2, -h/2, w, h, radius, true);
+    g.fillStyle(0x1e3a5f, alpha);
+    roundedRect(g, -w/2+2, -h/2+2, w-4, h-4, radius-2, true);
+
+    const pattern = scene.add.text(0,0,'♜', {fontFamily:'Georgia,serif', fontSize: Math.floor(w*0.5)+"px", color:'#93c5fd'}).setOrigin(0.5).setAlpha(alpha);
+    return scene.add.container(x, y, [g, pattern]);
+  }
+
+  function roundedRect(g, x,y,w,h,r, fill){
+    g.beginPath();
+    g.moveTo(x+r,y);
+    g.lineTo(x+w-r,y);
+    g.arc(x+w-r,y+r,r, Phaser.Math.DegToRad(270), Phaser.Math.DegToRad(360), false);
+    g.lineTo(x+w,y+h-r);
+    g.arc(x+w-r,y+h-r,r, 0, Phaser.Math.DegToRad(90), false);
+    g.lineTo(x+r,y+h);
+    g.arc(x+r,y+h-r,r, Phaser.Math.DegToRad(90), Phaser.Math.DegToRad(180), false);
+    g.lineTo(x,y+r);
+    g.arc(x+r,y+r,r, Phaser.Math.DegToRad(180), Phaser.Math.DegToRad(270), false);
+    g.closePath();
+    if(fill) g.fillPath();
+    g.strokePath();
+  }
+  </script>
+</body>
+</html>
